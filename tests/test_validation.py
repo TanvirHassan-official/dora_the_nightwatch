@@ -1,7 +1,10 @@
+import json
+import os
 import uuid
 import pytest
 from fastapi.testclient import TestClient
 
+from app.compiler import llm, service
 from app.domain.constants import EVENT_TYPES
 from app.main import app
 from app.session.store import store
@@ -12,10 +15,20 @@ client = TestClient(app)
 
 
 @pytest.fixture(autouse=True)
-def _clear_store():
+def _clear_store(monkeypatch):
     store.sessions.clear()
+    service.CACHE.clear()
+    if not os.getenv("ANTHROPIC_API_KEY"):
+        async def _fake_translate(text, timeout_s=None, retry_error=None):
+            return json.dumps({
+                "when": {"all": []},
+                "then": {"decision": "APPROVE", "reason": "NONE", "freeze": False},
+                "stop": False,
+            })
+        monkeypatch.setattr(llm, "translate", _fake_translate)
     yield
     store.sessions.clear()
+    service.CACHE.clear()
 
 
 @pytest.mark.parametrize("ev_type", sorted(EVENT_TYPES))

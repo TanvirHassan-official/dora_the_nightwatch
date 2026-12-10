@@ -18,7 +18,7 @@ def _get_client() -> anthropic.AsyncAnthropic:
     if _CLIENT is None:
         api_key = os.getenv("ANTHROPIC_API_KEY")
         if not api_key:
-            raise CompileError("ANTHROPIC_API_KEY not configured")
+            raise RuntimeError("ANTHROPIC_API_KEY not configured")
         _CLIENT = anthropic.AsyncAnthropic(
             api_key=api_key,
             timeout=config.LLM_TIMEOUT_S,

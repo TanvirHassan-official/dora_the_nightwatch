@@ -1,19 +1,32 @@
 import asyncio
+import json
+import os
 import time
 
 import httpx
 import pytest
 
+from app.compiler import llm, service
 from app.main import app
 from app.session.store import store
 from tests.fixtures.events import make_event
 
 
 @pytest.fixture(autouse=True)
-def _clear_store():
+def _clear_store(monkeypatch):
     store.sessions.clear()
+    service.CACHE.clear()
+    if not os.getenv("ANTHROPIC_API_KEY"):
+        async def _fake_translate(text, timeout_s=None, retry_error=None):
+            return json.dumps({
+                "when": {"fact": "f.mins_since_sim_swap", "op": "lte", "value": 60},
+                "then": {"decision": "HOLD", "reason": "ACCOUNT_TAKEOVER", "freeze": False},
+                "stop": False,
+            })
+        monkeypatch.setattr(llm, "translate", _fake_translate)
     yield
     store.sessions.clear()
+    service.CACHE.clear()
 
 
 def _client() -> httpx.AsyncClient:
@@ -172,8 +185,8 @@ async def test_session_isolation_concurrent():
             c.post("/decide", json=make_event("TRANSFER", session_id="S-iso-2", seq=2, amount=2000)),
         )
         assert r1.status_code == 200 and r2.status_code == 200
-        assert store.sessions["S-iso-1"].accounts["A-113"].balance == 10000
-        assert store.sessions["S-iso-2"].accounts["A-113"].balance == 50000
+        assert store.sessions["S-iso-1"].accounts["A-113"].balance == 8000
+        assert store.sessions["S-iso-2"].accounts["A-113"].balance == 48000
 
 
 async def test_session_start_duplicate_and_bad_seq():

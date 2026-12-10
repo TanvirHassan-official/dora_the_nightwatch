@@ -11,11 +11,19 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app import config
+from app.compiler import service as compiler_service
 from app.domain.constants import MALFORMED_JSON, MONEY, PLAIN_ACK
 from app.domain.errors import ApiError
+from app.engine import pipeline
 from app.session import sequencer
 from app.session.store import store
 from app.validation.validator import validate
+
+sequencer.configure_handlers(
+    process_fn=pipeline.process,
+    precompile_fn=compiler_service.precompile_ruleset,
+    finalize_fn=compiler_service.finalize_ruleset,
+)
 
 log = logging.getLogger("nightwatch")
 
