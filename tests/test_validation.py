@@ -1,19 +1,32 @@
-import copy
+import uuid
 import pytest
 from fastapi.testclient import TestClient
 
 from app.domain.constants import EVENT_TYPES
 from app.main import app
+from app.session.store import store
+from app.validation.validator import validate
 from tests.fixtures.events import make_event
 
 client = TestClient(app)
 
 
+@pytest.fixture(autouse=True)
+def _clear_store():
+    store.sessions.clear()
+    yield
+    store.sessions.clear()
+
+
 @pytest.mark.parametrize("ev_type", sorted(EVENT_TYPES))
 def test_all_15_valid_event_types(ev_type):
-    r = client.post("/decide", json=make_event(ev_type))
+    sid = f"S-val-{ev_type}"
+    ev = make_event(ev_type, session_id=sid)
+    assert validate(ev) is ev
+    if ev_type != "SESSION_START":
+        assert client.post("/decide", json=make_event("SESSION_START", session_id=sid)).status_code == 200
+    r = client.post("/decide", json=ev)
     assert r.status_code == 200
-    assert r.json()["decision"] == "ACK"
 
 
 def _required_paths(ev_type: str) -> list[tuple[str, ...]]:
@@ -70,11 +83,11 @@ def test_memo_and_first_seen_rules():
     for ev_type in ("TRANSFER", "MFS_CASHOUT"):
         ev_absent = make_event(ev_type)
         del ev_absent["memo"]
-        assert client.post("/decide", json=ev_absent).status_code == 200
+        assert validate(ev_absent) is ev_absent
 
         ev_null = make_event(ev_type)
         ev_null["memo"] = None
-        assert client.post("/decide", json=ev_null).status_code == 200
+        assert validate(ev_null) is ev_null
 
         ev_bad = make_event(ev_type)
         ev_bad["memo"] = 123
@@ -88,7 +101,7 @@ def test_memo_and_first_seen_rules():
 
     ev_ok_fs = make_event("TRANSFER")
     ev_ok_fs["counterparty"]["first_seen"] = "2026-10-01"
-    assert client.post("/decide", json=ev_ok_fs).status_code == 200
+    assert validate(ev_ok_fs) is ev_ok_fs
 
     ev_bad_fs = make_event("TRANSFER")
     ev_bad_fs["counterparty"]["first_seen"] = "2026-13-01"
@@ -104,7 +117,9 @@ def test_invalid_amounts(bad_amount):
 
 
 def test_bigint_amount_passes():
-    ev = make_event("TRANSFER", amount=2**40)
+    sid = f"S-{uuid.uuid4().hex[:6]}"
+    assert client.post("/decide", json=make_event("SESSION_START", session_id=sid)).status_code == 200
+    ev = make_event("TRANSFER", session_id=sid, amount=2**40)
     assert client.post("/decide", json=ev).status_code == 200
 
 
@@ -162,7 +177,9 @@ def test_type_errors():
 
 
 def test_unknown_extra_fields_ignored():
-    ev = make_event("TRANSFER")
+    sid = f"S-{uuid.uuid4().hex[:6]}"
+    assert client.post("/decide", json=make_event("SESSION_START", session_id=sid)).status_code == 200
+    ev = make_event("TRANSFER", session_id=sid)
     ev["extra_top"] = {"anything": [1, 2, 3]}
     ev["customer"]["extra_cust"] = "ignored"
     ev["counterparty"]["extra_cp"] = True

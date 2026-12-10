@@ -1,19 +1,43 @@
-"""HTTP layer only. P0 is implemented; later phases replace `_handle` (see docs/phases)."""
+"""HTTP layer only. Routes: GET /health and POST /decide."""
+import asyncio
+from contextlib import asynccontextmanager, suppress
 import copy
 import json
 import logging
+import time
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app import config
-from app.domain.constants import MALFORMED_JSON, PLAIN_ACK
+from app.domain.constants import MALFORMED_JSON, MONEY, PLAIN_ACK
 from app.domain.errors import ApiError
+from app.session import sequencer
+from app.session.store import store
 from app.validation.validator import validate
 
 log = logging.getLogger("nightwatch")
-app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+
+async def _eviction_loop() -> None:
+    while True:
+        await asyncio.sleep(60)
+        store.evict_expired()
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    task = asyncio.create_task(_eviction_loop())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
 
 
 def _reject_constant(_name):  # NaN / Infinity are not valid JSON for us
@@ -36,6 +60,7 @@ async def health():
 
 @app.post("/decide")
 async def decide(request: Request):
+    t0 = time.monotonic()
     raw = await request.body()
     if len(raw) > config.MAX_BODY_BYTES:
         return _err(ApiError(MALFORMED_JSON))
@@ -45,17 +70,39 @@ async def decide(request: Request):
         return _err(ApiError(MALFORMED_JSON))
     if not isinstance(body, dict):
         return _err(ApiError(MALFORMED_JSON))
+
+    sid = body.get("session_id") if isinstance(body.get("session_id"), str) else "-"
+    seq = body.get("seq") if type(body.get("seq")) is int else "-"
+    ev_type = body.get("type") if isinstance(body.get("type"), str) else "-"
+
     try:
         status, payload = await _handle(body)
     except ApiError as e:
+        log.info("session=%s seq=%s type=%s status=%s code=%s dt=%.3fs", sid, seq, ev_type, e.status, e.code, time.monotonic() - t0)
         return _err(e)
-    except Exception:  # never a 500 page; P2 replaces with a per-type safe fallback
-        log.exception("unhandled error")
-        status, payload = 200, copy.deepcopy(PLAIN_ACK)
+    except Exception:
+        log.exception("unhandled error session=%s seq=%s type=%s", sid, seq, ev_type)
+        if ev_type in MONEY:
+            status, payload = 200, {
+                "decision": "APPROVE",
+                "reason_codes": ["NONE"],
+                "matched_rules": [],
+                "actions": [],
+                "balance_after": 0,
+                "facts": {},
+                "explanation": "fallback response",
+            }
+        else:
+            status, payload = 200, copy.deepcopy(PLAIN_ACK)
+    log.info("session=%s seq=%s type=%s status=%s dt=%.3fs", sid, seq, ev_type, status, time.monotonic() - t0)
     return JSONResponse(payload, status_code=status)
 
 
 async def _handle(body: dict) -> tuple[int, dict]:
-    """P1: validator.validate(body). P2: store/sequencer.submit. P3/P4 plug in behind the sequencer."""
-    validate(body)
-    return 200, copy.deepcopy(PLAIN_ACK)
+    event = validate(body)
+    if event["type"] == "SESSION_START":
+        state = store.create_or_get_for_start(event)
+    else:
+        state = store.get_and_check(event)
+    fp = sequencer.fingerprint(body)
+    return await sequencer.submit(state, event, fp)
