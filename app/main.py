@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from app import config
 from app.domain.constants import MALFORMED_JSON, PLAIN_ACK
 from app.domain.errors import ApiError
+from app.validation.validator import validate
 
 log = logging.getLogger("nightwatch")
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -56,4 +57,5 @@ async def decide(request: Request):
 
 async def _handle(body: dict) -> tuple[int, dict]:
     """P1: validator.validate(body). P2: store/sequencer.submit. P3/P4 plug in behind the sequencer."""
+    validate(body)
     return 200, copy.deepcopy(PLAIN_ACK)
