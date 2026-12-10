@@ -52,7 +52,7 @@ _NIGHT0_R_ATO_03_AST = {
 
 
 def _maybe_mock_llm(monkeypatch):
-    if os.getenv("ANTHROPIC_API_KEY") or os.getenv("BASE_URL"):
+    if os.getenv("GEMINI_KEY") or os.getenv("GEMINI_API_KEY") or os.getenv("BASE_URL"):
         return
 
     async def fake_translate(text: str, timeout_s=None, retry_error=None) -> str:

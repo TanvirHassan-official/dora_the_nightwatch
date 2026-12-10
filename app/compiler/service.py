@@ -77,6 +77,16 @@ async def compile_rule(text: str, deadline: float, rule_id: str = "-") -> dict[s
             )
             if deadline - time.monotonic() <= 0.3:
                 break
+        except llm.TransientCompileError as exc:
+            log.warning(
+                "compile rule=%s attempt=%s transient=%s",
+                rule_id,
+                attempt + 1,
+                exc,
+            )
+            if deadline - time.monotonic() <= 1.0:
+                break
+            await asyncio.sleep(0.25)
         except Exception as exc:
             log.warning(
                 "compile rule=%s attempt=%s error=%s",

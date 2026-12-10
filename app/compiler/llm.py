@@ -1,29 +1,50 @@
-"""P4c: the only module that imports the provider SDK. translate(text) -> raw model text."""
+"""P4c: the only module that calls the LLM provider API. translate(text) -> raw model text."""
+import asyncio
 import json
+import logging
 import os
 import re
 
-import anthropic
+import httpx
 
 from app import config
 from app.compiler.ast_validator import CompileError
 from app.compiler.prompt import SYSTEM_PROMPT
 
-_CLIENT: anthropic.AsyncAnthropic | None = None
+log = logging.getLogger("nightwatch")
+
+_CLIENT: httpx.AsyncClient | None = None
+_CLIENT_LOOP: asyncio.AbstractEventLoop | None = None
 _FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL | re.IGNORECASE)
+_GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+_DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 
-def _get_client() -> anthropic.AsyncAnthropic:
-    global _CLIENT
-    if _CLIENT is None:
-        api_key = os.getenv("ANTHROPIC_API_KEY")
-        if not api_key:
-            raise RuntimeError("ANTHROPIC_API_KEY not configured")
-        _CLIENT = anthropic.AsyncAnthropic(
-            api_key=api_key,
-            timeout=config.LLM_TIMEOUT_S,
-            max_retries=0,
-        )
+class TransientCompileError(Exception):
+    """Retryable upstream error (e.g. HTTP 429 or 5xx)."""
+
+
+def _get_api_key() -> str:
+    key = (os.getenv("GEMINI_KEY") or os.getenv("GEMINI_API_KEY") or "").strip()
+    if not key:
+        raise RuntimeError("GEMINI_KEY not configured")
+    return key
+
+
+def _get_model() -> str:
+    model = (config.COMPILER_MODEL or _DEFAULT_GEMINI_MODEL).strip()
+    if model.startswith("claude-") or model in ("gemini-2.5-flash", "gemini-2.5-flash-lite"):
+        log.warning("replacing unsupported model %s with %s", model, _DEFAULT_GEMINI_MODEL)
+        return _DEFAULT_GEMINI_MODEL
+    return model
+
+
+def _get_client() -> httpx.AsyncClient:
+    global _CLIENT, _CLIENT_LOOP
+    loop = asyncio.get_running_loop()
+    if _CLIENT is None or _CLIENT.is_closed or _CLIENT_LOOP is not loop:
+        _CLIENT = httpx.AsyncClient(timeout=config.LLM_TIMEOUT_S)
+        _CLIENT_LOOP = loop
     return _CLIENT
 
 
@@ -54,8 +75,11 @@ async def translate(
     timeout_s: float | None = None,
     retry_error: str | None = None,
 ) -> str:
-    """Call Anthropic Claude to translate one English rule text into raw JSON text."""
+    """Call Gemini API to translate one English rule text into raw JSON text."""
+    api_key = _get_api_key()
+    model = _get_model()
     client = _get_client()
+
     user_content = f"<rule_text>{text}</rule_text>"
     if retry_error:
         user_content += (
@@ -63,18 +87,36 @@ async def translate(
             "Fix the JSON structure and output ONLY valid JSON."
         )
 
-    kwargs: dict = {
-        "model": config.COMPILER_MODEL,
-        "max_tokens": 4000,
-        "system": [{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}],
-        "messages": [{"role": "user", "content": user_content}],
+    gen_cfg: dict = {
+        "temperature": 0.0,
+        "maxOutputTokens": 4000,
+        "responseMimeType": "application/json",
     }
-    if config.COMPILER_EFFORT:
-        kwargs["output_config"] = {"effort": config.COMPILER_EFFORT}
-    if timeout_s is not None:
-        kwargs["timeout"] = timeout_s
+    if "3.5" in model:
+        gen_cfg["thinkingConfig"] = {"thinkingLevel": "minimal"}
+    elif "2.5" in model:
+        gen_cfg["thinkingConfig"] = {"thinkingBudget": 0}
 
-    msg = await client.messages.create(**kwargs)
-    if getattr(msg, "stop_reason", None) == "refusal":
-        raise CompileError("refusal")
-    return "".join(b.text for b in msg.content if getattr(b, "type", None) == "text")
+    payload = {
+        "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+        "contents": [{"role": "user", "parts": [{"text": user_content}]}],
+        "generationConfig": gen_cfg,
+    }
+
+    resp = await client.post(
+        _GEMINI_URL.format(model=model),
+        headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+        json=payload,
+        timeout=timeout_s if timeout_s is not None else config.LLM_TIMEOUT_S,
+    )
+    if resp.status_code in (429, 500, 502, 503, 504):
+        raise TransientCompileError(f"Gemini HTTP {resp.status_code}")
+    if resp.status_code != 200:
+        raise RuntimeError(f"Gemini HTTP {resp.status_code}")
+
+    data = resp.json()
+    candidates = data.get("candidates") or []
+    if not candidates:
+        raise CompileError("no candidates returned by Gemini")
+    parts = candidates[0].get("content", {}).get("parts") or []
+    return "".join(p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought"))

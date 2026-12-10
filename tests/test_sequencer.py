@@ -16,14 +16,15 @@ from tests.fixtures.events import make_event
 def _clear_store(monkeypatch):
     store.sessions.clear()
     service.CACHE.clear()
-    if not os.getenv("ANTHROPIC_API_KEY"):
-        async def _fake_translate(text, timeout_s=None, retry_error=None):
-            return json.dumps({
-                "when": {"fact": "f.mins_since_sim_swap", "op": "lte", "value": 60},
-                "then": {"decision": "HOLD", "reason": "ACCOUNT_TAKEOVER", "freeze": False},
-                "stop": False,
-            })
-        monkeypatch.setattr(llm, "translate", _fake_translate)
+
+    async def _fake_translate(text, timeout_s=None, retry_error=None):
+        return json.dumps({
+            "when": {"fact": "f.mins_since_sim_swap", "op": "lte", "value": 60},
+            "then": {"decision": "HOLD", "reason": "ACCOUNT_TAKEOVER", "freeze": False},
+            "stop": False,
+        })
+
+    monkeypatch.setattr(llm, "translate", _fake_translate)
     yield
     store.sessions.clear()
     service.CACHE.clear()

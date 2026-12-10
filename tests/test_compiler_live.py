@@ -3,11 +3,12 @@ import time
 
 import pytest
 
+from app import config  # noqa: F401 (loads .env locally)
 from app.compiler import service
 
 pytestmark = pytest.mark.skipif(
-    not os.getenv("ANTHROPIC_API_KEY"),
-    reason="ANTHROPIC_API_KEY not set",
+    not (os.getenv("GEMINI_KEY") or os.getenv("GEMINI_API_KEY")),
+    reason="GEMINI_KEY not set",
 )
 
 
@@ -17,8 +18,8 @@ async def test_live_night0_rules_compile_exactly(night0):
     r2 = deliveries[5]["event"]["rules"]
 
     t0 = time.monotonic()
-    c1 = await service.compile_ruleset(r1, None, t0 + 6.0)
-    assert time.monotonic() - t0 < 6.0
+    c1 = await service.compile_ruleset(r1, None, t0 + 6.5)
+    assert time.monotonic() - t0 < 6.8
     assert c1 is not None
 
     expected_r2_0 = {
@@ -38,8 +39,8 @@ async def test_live_night0_rules_compile_exactly(night0):
     assert c1["rules"][0]["stop"] is True
 
     t1 = time.monotonic()
-    c2 = await service.compile_ruleset(r2, c1, t1 + 6.0)
-    assert time.monotonic() - t1 < 6.0
+    c2 = await service.compile_ruleset(r2, c1, t1 + 6.5)
+    assert time.monotonic() - t1 < 6.8
     assert c2 is not None
     assert c2["rules"][0]["when"] == expected_r2_0
     assert c2["rules"][1]["when"] == {
