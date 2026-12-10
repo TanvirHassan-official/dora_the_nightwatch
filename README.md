@@ -18,3 +18,5 @@ Health check path: `/health`.
 
 ## Principle
 AI translates each rule text once; Python validates the result against a closed grammar; Python executes everything.
+
+We used Claude pro, Gemini and Antigravity.
